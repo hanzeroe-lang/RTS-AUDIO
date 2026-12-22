@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -103,7 +104,16 @@ fun RtsAudioScreen() {
     val spatialY by AppSettings.spatialY.collectAsStateWithLifecycle()
     val autoRotate by AppSettings.barrxAutoMotion.collectAsStateWithLifecycle()
     val orbitRadius by AppSettings.barrxOrbitRadius.collectAsStateWithLifecycle()
-    val closeness by AppSettings.barrxDistance.collectAsStateWithLifecycle()
+    val distance by AppSettings.barrxDistance.collectAsStateWithLifecycle()
+    // "Closeness" reads left-to-right: far on the left, close on the right.
+    // The DSP's spatialDistance is the opposite (0 = close, 1 = far), so the
+    // slider is inverted here; dragging right audibly pulls the sound closer.
+    val closeness = (1f - distance).coerceIn(0f, 1f)
+    val playGlow by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        label = "playGlow",
+    )
 
     val update by AppUpdateChecker.available.collectAsStateWithLifecycle()
     val download by AppUpdateChecker.download.collectAsStateWithLifecycle()
@@ -185,12 +195,31 @@ fun RtsAudioScreen() {
             val screenWidth = LocalConfiguration.current.screenWidthDp.dp
             val padSize = minOf(screenWidth - 92.dp, 310.dp).coerceAtLeast(200.dp)
             Box(Modifier.softEntrance(entered, 4), contentAlignment = Alignment.Center) {
+                // Soft ambient halo that breathes in on play and fades away on
+                // pause, matching the audible fade-out/fade-in.
+                Box(
+                    modifier = Modifier
+                        .size(padSize)
+                        .graphicsLayer { alpha = playGlow }
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    RtsBlue.copy(alpha = 0.24f),
+                                    RtsBlue.copy(alpha = 0.08f),
+                                    Color.Transparent,
+                                ),
+                                radius = Float.POSITIVE_INFINITY,
+                            ),
+                            CircleShape,
+                        ),
+                )
                 DirectionPad(
                     x = spatialX,
                     y = spatialY,
                     autoMotion = autoRotate,
                     orbitRadius = orbitRadius,
                     isPlaying = isPlaying,
+                    glow = playGlow,
                     accent = RtsBlue,
                     onChange = { nx, ny ->
                         AppSettings.setSpatialX(nx)
@@ -206,7 +235,9 @@ fun RtsAudioScreen() {
             Spacer(Modifier.height(26.dp))
             MinimalSlider(
                 value = closeness,
-                onChange = AppSettings::setBarrxDistance,
+                onChange = { closenessValue ->
+                    AppSettings.setBarrxDistance((1f - closenessValue).coerceIn(0f, 1f))
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 340.dp)
@@ -458,6 +489,7 @@ private fun DirectionPad(
     autoMotion: Boolean,
     orbitRadius: Float,
     isPlaying: Boolean,
+    glow: Float,
     accent: Color,
     onChange: (Float, Float) -> Unit,
     onOrbitRadiusChange: (Float) -> Unit,
@@ -559,13 +591,14 @@ private fun DirectionPad(
                 center = c,
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.06f),
+                color = Color.White.copy(alpha = 0.04f + 0.04f * glow),
                 radius = outer - 6.dp.toPx(),
                 center = c,
             )
 
             val step = 26.dp.toPx()
-            val grid = Color.White.copy(alpha = 0.20f)
+            // The grid softly dims while paused and wakes up on play.
+            val grid = Color.White.copy(alpha = 0.13f + 0.10f * glow)
             var gy = c.y - r + step
             while (gy < c.y + r) {
                 val dy = gy - c.y
@@ -596,7 +629,7 @@ private fun DirectionPad(
             }
 
             drawCircle(
-                color = Color.White,
+                color = Color.White.copy(alpha = 0.82f + 0.18f * glow),
                 radius = outer,
                 center = c,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
@@ -614,8 +647,13 @@ private fun DirectionPad(
 
             if (pulse > 0f) {
                 drawCircle(
-                    color = accent.copy(alpha = 0.16f * pulse),
-                    radius = 19.dp.toPx(),
+                    color = accent.copy(alpha = 0.18f * pulse),
+                    radius = (18.dp.toPx() + 5.dp.toPx() * pulse),
+                    center = ball,
+                )
+                drawCircle(
+                    color = accent.copy(alpha = 0.08f * pulse),
+                    radius = (26.dp.toPx() + 8.dp.toPx() * pulse),
                     center = ball,
                 )
             }
@@ -653,7 +691,9 @@ private fun MinimalSlider(
         modifier = modifier
             .height(34.dp)
             .pointerInput(Unit) {
-                detectDragGestures(
+                // Horizontal-only drag: the page itself scrolls vertically, so
+                // this claims the gesture reliably without fighting the scroll.
+                detectHorizontalDragGestures(
                     onDragStart = { pos ->
                         dragging = true
                         update(pos.x, size.width)
@@ -865,7 +905,7 @@ private fun PlaybackProgress(
         modifier = modifier
             .height(26.dp)
             .pointerInput(Unit) {
-                detectDragGestures(
+                detectHorizontalDragGestures(
                     onDragStart = { pos -> update(pos.x, size.width) },
                     onDragEnd = {
                         dragValue?.let { v -> onSeekNow((v * durationNow).toLong()) }
@@ -950,11 +990,20 @@ private fun UpdateDialog(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Connected to github.com/hanzeroe-lang/RTS-AUDIO",
+                text = "Official release from github.com/hanzeroe-lang/RTS-AUDIO",
                 fontSize = 11.sp,
                 color = Color(0xFF707075),
                 textAlign = TextAlign.Center,
             )
+            if (hasApk) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Android may ask you to allow installs from RTS AUDIO for this update.",
+                    fontSize = 10.sp,
+                    color = Color(0xFF66666B),
+                    textAlign = TextAlign.Center,
+                )
+            }
             if (!notes.isNullOrBlank()) {
                 Spacer(Modifier.height(16.dp))
                 Text(
